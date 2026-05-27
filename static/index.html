@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spelling Bee with Buzz</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, sans-serif;
+      background: #fef9c3;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem;
+    }
+    h1 { font-size: 2rem; margin-bottom: 0.25rem; }
+    .subtitle { color: #78716c; margin-bottom: 1rem; }
+
+    #scoreboard {
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: #78350f;
+      background: #fef3c7;
+      border: 2px solid #fbbf24;
+      border-radius: 9999px;
+      padding: 0.35rem 1.25rem;
+      margin-bottom: 1rem;
+    }
+
+    #currentWordWrap {
+      min-height: 3.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 1rem;
+    }
+    #currentWord {
+      font-size: 1.8rem;
+      font-weight: 900;
+      letter-spacing: 0.15em;
+      color: #92400e;
+      background: #fffbeb;
+      border: 2px dashed #f59e0b;
+      border-radius: 0.75rem;
+      padding: 0.4rem 1.5rem;
+      display: none;
+    }
+
+    #wordList {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      justify-content: center;
+      max-width: 560px;
+      min-height: 2rem;
+      margin-bottom: 1.25rem;
+    }
+    .word-chip {
+      padding: 0.3rem 0.75rem;
+      border-radius: 9999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: default;
+    }
+    .word-chip.correct {
+      background: #dcfce7;
+      color: #166534;
+      border: 1px solid #86efac;
+    }
+    .word-chip.incorrect {
+      background: #fee2e2;
+      color: #991b1b;
+      border: 1px solid #fca5a5;
+    }
+
+    #connectBtn {
+      padding: 0.75rem 2rem;
+      font-size: 1rem;
+      font-weight: 600;
+      background: #eab308;
+      color: #1c1917;
+      border: none;
+      border-radius: 9999px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    #connectBtn:hover:not(:disabled) { background: #ca8a04; }
+    #connectBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+    #status {
+      margin-top: 1rem;
+      font-size: 0.875rem;
+      color: #57534e;
+      height: 1.25rem;
+    }
+    #transcript {
+      margin-top: 2rem;
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .bubble {
+      padding: 0.6rem 1rem;
+      border-radius: 1rem;
+      max-width: 85%;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .bubble.buzz {
+      background: #fde68a;
+      align-self: flex-start;
+      border-bottom-left-radius: 0.25rem;
+    }
+    .bubble.you {
+      background: #e2e8f0;
+      align-self: flex-end;
+      border-bottom-right-radius: 0.25rem;
+      color: #334155;
+    }
+    .label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 0.15rem;
+      color: #92400e;
+    }
+    .bubble.you .label { color: #475569; }
+  </style>
+</head>
+<body>
+  <h1>🐝 Spelling Bee</h1>
+  <p class="subtitle">Voice conversation with Buzz, your spelling bee judge</p>
+  <div id="scoreboard">Score: <span id="scoreVal">0</span> / <span id="totalVal">0</span></div>
+  <div id="currentWordWrap"><div id="currentWord"></div></div>
+  <div id="wordList"></div>
+  <button id="connectBtn">Start Game</button>
+  <div id="status"></div>
+  <div id="transcript"></div>
+
+<script>
+// ─── Minimal Protobuf encoder/decoder ────────────────────────────────────────
+// Schema (pipecat/frames/frames.proto):
+//   message AudioRawFrame   { bytes audio = 3; uint32 sample_rate = 4; uint32 num_channels = 5; }
+//   message TranscriptionFrame { string text = 3; }
+//   message TextFrame        { string text = 3; }
+//   message TransportMessageFrame { string data = 3; }
+//   message Frame { oneof {
+//     TextFrame text = 1; AudioRawFrame audio = 2;
+//     TranscriptionFrame transcription = 3; TransportMessageFrame message = 4;
+//   } }
+
+function encodeVarint(n) {
+  const out = [];
+  while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n >>>= 7; }
+  out.push(n & 0x7f);
+  return new Uint8Array(out);
+}
+
+function decodeVarint(bytes, pos) {
+  let val = 0, shift = 0;
+  while (pos < bytes.length) {
+    const b = bytes[pos++];
+    val |= (b & 0x7f) << shift;
+    shift += 7;
+    if (!(b & 0x80)) break;
+  }
+  return { val, pos };
+}
+
+function concat(...parts) {
+  const len = parts.reduce((s, p) => s + p.length, 0);
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+
+function field2(num, data) {
+  return concat(encodeVarint((num << 3) | 2), encodeVarint(data.length), data);
+}
+
+function field0(num, val) {
+  return concat(encodeVarint((num << 3) | 0), encodeVarint(val));
+}
+
+// Encode: Frame { audio: AudioRawFrame { audio, sample_rate, num_channels } }
+function encodePcmFrame(pcmBytes, sampleRate, numChannels) {
+  const audioRaw = concat(
+    field2(3, pcmBytes),
+    field0(4, sampleRate),
+    field0(5, numChannels),
+  );
+  return field2(2, audioRaw); // Frame.audio = field 2
+}
+
+// Decode a complete Frame
+function decodeFrame(bytes) {
+  let pos = 0;
+  while (pos < bytes.length) {
+    const tag = decodeVarint(bytes, pos); pos = tag.pos;
+    const fieldNum = tag.val >>> 3;
+    const wire = tag.val & 7;
+    if (wire === 2) {
+      const len = decodeVarint(bytes, pos); pos = len.pos;
+      const data = bytes.subarray(pos, pos + len.val); pos += len.val;
+      if (fieldNum === 1) return { type: 'text',          text: extractString(data, 3) };
+      if (fieldNum === 2) return { type: 'audio',         audioBytes: extractBytes(data, 3) };
+      if (fieldNum === 3) return { type: 'transcription', text: extractString(data, 3) };
+      if (fieldNum === 4) {
+        const jsonStr = extractString(data, 1);   // MessageFrame.data is proto field 1
+        try { return { type: 'message', data: JSON.parse(jsonStr) }; }
+        catch (e) { return null; }
+      }
+    } else if (wire === 0) {
+      const v = decodeVarint(bytes, pos); pos = v.pos;
+    }
+  }
+  return null;
+}
+
+function extractBytes(msg, fieldNum) {
+  let pos = 0;
+  while (pos < msg.length) {
+    const tag = decodeVarint(msg, pos); pos = tag.pos;
+    const wire = tag.val & 7; const fn = tag.val >>> 3;
+    if (wire === 2) {
+      const len = decodeVarint(msg, pos); pos = len.pos;
+      const data = msg.subarray(pos, pos + len.val); pos += len.val;
+      if (fn === fieldNum) return data;
+    } else if (wire === 0) { const v = decodeVarint(msg, pos); pos = v.pos; }
+  }
+  return null;
+}
+
+function extractString(msg, fieldNum) {
+  const b = extractBytes(msg, fieldNum);
+  return b ? new TextDecoder().decode(b) : '';
+}
+
+// ─── Audio playback queue ─────────────────────────────────────────────────────
+let playCtx = null;
+let nextPlayAt = 0;
+
+async function scheduleAudioChunk(audioBytes) {
+  if (!playCtx) playCtx = new AudioContext();
+  const buf = audioBytes.buffer.slice(
+    audioBytes.byteOffset,
+    audioBytes.byteOffset + audioBytes.byteLength,
+  );
+  try {
+    const decoded = await playCtx.decodeAudioData(buf);
+    const src = playCtx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(playCtx.destination);
+    const now = playCtx.currentTime;
+    const start = Math.max(now, nextPlayAt);
+    src.start(start);
+    nextPlayAt = start + decoded.duration;
+  } catch (e) {
+    console.warn('Audio decode error:', e);
+  }
+}
+
+// ─── UI helpers ──────────────────────────────────────────────────────────────
+const statusEl      = document.getElementById('status');
+const transcriptEl  = document.getElementById('transcript');
+const btn           = document.getElementById('connectBtn');
+const scoreEl       = document.getElementById('scoreVal');
+const totalEl       = document.getElementById('totalVal');
+const currentWordEl = document.getElementById('currentWord');
+const wordListEl    = document.getElementById('wordList');
+
+function setStatus(msg) { statusEl.textContent = msg; }
+
+function addBubble(who, text) {
+  const wrap = document.createElement('div');
+  const lbl  = document.createElement('div');
+  const bbl  = document.createElement('div');
+  lbl.className = 'label';
+  lbl.textContent = who === 'buzz' ? 'Buzz' : 'You';
+  bbl.className = `bubble ${who}`;
+  bbl.textContent = text;
+  wrap.appendChild(lbl);
+  wrap.appendChild(bbl);
+  transcriptEl.appendChild(wrap);
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+function handleMessage(msg) {
+  if (msg.type === 'new_word') {
+    currentWordEl.textContent = msg.word.toUpperCase();
+    currentWordEl.style.display = '';
+  } else if (msg.type === 'spell_result') {
+    scoreEl.textContent = msg.score;
+    totalEl.textContent = msg.total;
+
+    const chip = document.createElement('span');
+    chip.className = 'word-chip ' + (msg.correct ? 'correct' : 'incorrect');
+    chip.textContent = msg.word + (msg.correct ? ' ✓' : ' ✗');
+    if (!msg.correct) chip.title = 'You spelled: ' + msg.spelled;
+    wordListEl.appendChild(chip);
+
+    currentWordEl.style.display = 'none';
+    currentWordEl.textContent = '';
+  }
+}
+
+function resetGameUI() {
+  scoreEl.textContent = '0';
+  totalEl.textContent = '0';
+  currentWordEl.style.display = 'none';
+  currentWordEl.textContent = '';
+  wordListEl.innerHTML = '';
+  transcriptEl.innerHTML = '';
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+let ws = null;
+let micProcessor = null;
+let micCtx = null;
+
+btn.addEventListener('click', async () => {
+  if (ws) {
+    ws.close();
+    return;
+  }
+
+  btn.disabled = true;
+  setStatus('Requesting microphone…');
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  } catch (e) {
+    setStatus('Microphone access denied.');
+    btn.disabled = false;
+    return;
+  }
+
+  resetGameUI();
+
+  // Force 16 kHz so it matches MIC_SAMPLE_RATE on the server
+  micCtx = new AudioContext({ sampleRate: 16000 });
+  const source = micCtx.createMediaStreamSource(stream);
+
+  // ScriptProcessorNode captures float32 audio, we convert to int16 and send
+  micProcessor = micCtx.createScriptProcessor(1024, 1, 1);
+  source.connect(micProcessor);
+  // Muted gain node as sink — keeps the graph alive without mic playback
+  const mute = micCtx.createGain();
+  mute.gain.value = 0;
+  micProcessor.connect(mute);
+  mute.connect(micCtx.destination);
+
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    setStatus('Connected — Buzz is warming up…');
+    btn.textContent = 'End Game';
+    btn.disabled = false;
+
+    micProcessor.onaudioprocess = (e) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const f32 = e.inputBuffer.getChannelData(0);
+      const i16 = new Int16Array(f32.length);
+      for (let i = 0; i < f32.length; i++) {
+        i16[i] = Math.max(-32768, Math.min(32767, f32[i] * 32768));
+      }
+      ws.send(encodePcmFrame(new Uint8Array(i16.buffer), 16000, 1));
+    };
+  };
+
+  ws.onmessage = (event) => {
+    const bytes = new Uint8Array(event.data);
+    const frame = decodeFrame(bytes);
+    if (!frame) return;
+    if (frame.type === 'audio' && frame.audioBytes) {
+      scheduleAudioChunk(frame.audioBytes);
+    } else if (frame.type === 'transcription' && frame.text) {
+      addBubble('you', frame.text);
+    } else if (frame.type === 'text' && frame.text) {
+      addBubble('buzz', frame.text);
+    } else if (frame.type === 'message' && frame.data) {
+      handleMessage(frame.data);
+    }
+  };
+
+  ws.onclose = () => {
+    cleanup();
+    setStatus('Disconnected.');
+    btn.textContent = 'Start Game';
+    btn.disabled = false;
+  };
+
+  ws.onerror = () => {
+    setStatus('Connection error.');
+    cleanup();
+    btn.textContent = 'Start Game';
+    btn.disabled = false;
+  };
+});
+
+function cleanup() {
+  if (micProcessor) { micProcessor.disconnect(); micProcessor.onaudioprocess = null; }
+  if (micCtx) micCtx.close();
+  micProcessor = null; micCtx = null; ws = null; nextPlayAt = 0;
+}
+</script>
+</body>
+</html>
