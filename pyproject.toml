@@ -1,0 +1,23 @@
+[project]
+name = "spell-bee-app"
+version = "0.1.0"
+description = "Voice spelling bee AI bot powered by Pipecat"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pipecat-ai[deepgram]>=0.0.40,<1.0.0",
+    "anthropic>=0.25.0",
+    "fastapi>=0.111.0",
+    "uvicorn>=0.29.0",
+    "python-dotenv>=1.0.0",
+    "aiofiles>=23.0.0",
+    "loguru>=0.7.0",
+]
+
+[tool.uv]
+# onnxruntime 1.18+, llvmlite 0.44+, numba 0.61+ dropped Intel Mac (x86_64) wheels
+override-dependencies = [
+    "onnxruntime==1.17.3",
+    "llvmlite==0.43.0",
+    "numba==0.60.0",
+]
